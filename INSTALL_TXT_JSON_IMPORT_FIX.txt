@@ -1,0 +1,10 @@
+THOUGHT FRAMEWORKS — TXT + JSON FIGMA IMPORT UPDATE
+
+1. Back up your project folder.
+2. Extract this ZIP into your existing Thought Frameworks project root.
+3. Replace: src/components/AIPrototypeGenerator.tsx
+4. Restart the frontend (or allow Vite to hot-reload).
+
+The Figma handoff import now accepts .txt and .json files. Existing JSON import remains supported. TXT files are converted into a basic screen plan using headings such as “Screen: Login”, “Page: Dashboard”, or Markdown headings (# Login), plus bullet points. Review the inferred screens before exporting to the Figma plugin. This is a text-specification import, not a direct import of arbitrary binary files.
+
+No backend, API keys, Jira, TestRail, Test Case, Test Scenario, authentication, or Figma plugin files are changed.

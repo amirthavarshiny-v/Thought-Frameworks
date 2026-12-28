@@ -1,0 +1,14 @@
+# Runtime dependencies (Python 3.12–3.14)
+fastapi>=0.115,<1
+uvicorn>=0.32,<1
+pydantic>=2.10,<3
+pydantic-settings>=2.6,<3
+python-multipart>=0.0.18,<1
+filelock>=3.16,<4
+
+pymongo>=4.11,<5
+python-dotenv>=1.0,<2
+
+# PDF export for saved prototypes and generated screen images
+reportlab>=4.2,<5
+Pillow>=10.4,<13

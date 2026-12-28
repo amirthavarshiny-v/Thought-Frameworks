@@ -1,0 +1,29 @@
+THOUGHT FRAMEWORKS — AI PROTOTYPE GENERATOR PATCH
+
+1. Back up your current project folder.
+2. Extract this ZIP into the root of your existing ThoughtFrameworks project folder.
+   Keep the folder structure and allow the listed files to be replaced.
+3. Open a terminal in the project root and run:
+      npm run build
+4. Run your normal installer (install.ps1) so backend/requirements.txt installs pypdf.
+5. Add these optional settings to backend/.env (do not put keys in frontend files):
+      TF_GEMINI_API_KEY=your_gemini_api_key
+      TF_GEMINI_MODEL=gemini-2.5-flash
+      TF_OPENAI_API_KEY=your_openai_api_key
+      TF_OPENAI_IMAGE_MODEL=gpt-image-1
+   Gemini is used for requirement-to-screen planning. OpenAI is used for generated screen mockup images.
+   If a key is not configured, the relevant feature displays a clear setup message; existing modules remain independent.
+6. Restart the dashboard backend and frontend using your usual start-all.ps1 workflow.
+7. Open AI Prototype Generator in the permanent sidebar.
+
+FIGMA:
+- In Figma, use Plugins > Development > Import plugin from manifest and select figma-plugin/manifest.json.
+- In the dashboard, generate a prototype and choose Export for Figma.
+- Open the plugin, load/paste the downloaded JSON, then choose Create editable frames.
+- To import selected Figma frame text structure back, select a frame in Figma, use Export selected frame JSON, then use Import JSON in the dashboard.
+- This is a first-pass bridge: the plugin creates editable Figma frames/text/shapes. The reverse import transfers text structure, not every original Figma layout/style/component property.
+
+IMPORTANT:
+- The patch does not overwrite Test Case, TestRail, Test Scenario, Jira, auth, or their backend service files.
+- Keep all API keys only in backend/.env. Never commit or share that file.
+- PDF parsing supports text-based PDFs; scanned PDFs need OCR and are not included in this first version.

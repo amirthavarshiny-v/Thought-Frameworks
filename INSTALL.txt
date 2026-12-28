@@ -1,0 +1,21 @@
+Thought Frameworks - Theme Selection Patch
+
+What this patch changes:
+- Adds a Theme dropdown directly below Design Style.
+- Available themes: Purple & Lavender, Ivory & Warm Neutral, Ocean Blue, Emerald & Mint, Sunset Coral, Monochrome.
+- Sends the selected theme with prototype generation.
+- Includes the selected theme in Gemini's cross-screen consistency instructions.
+- Adds explicit palette and consistency instructions to every generated Cloudflare FLUX image prompt.
+- Keeps per-screen image generation and existing preview modes intact.
+
+Apply to your project:
+1. Back up your current project.
+2. Replace the existing frontend AIPrototypeGenerator.tsx with src/components/AIPrototypeGenerator.tsx from this patch.
+3. Replace the existing backend prototypes.py router file with backend/app/routers/prototypes.py from this patch. IMPORTANT: If your actual path differs, replace the existing prototypes.py file that contains the /prototypes routes; do not create a duplicate router.
+4. Restart the frontend and FastAPI backend.
+5. Select a theme below Design Style, generate a prototype, then generate images for its screens.
+
+Notes:
+- Theme consistency is enforced through the text prompts sent to Gemini and Cloudflare FLUX. Generative image models can still vary slightly between images; this is prompt-based consistency, not a hard pixel-level guarantee.
+- Existing environment variables and API keys are not included or changed.
+- This patch has not been tested against a live Gemini or Cloudflare account. Run your local app and verify before relying on it.

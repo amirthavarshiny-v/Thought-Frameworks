@@ -1,0 +1,12 @@
+THOUGHT FRAMEWORKS — PROTOTYPE PREVIEW LAYOUT FIX
+
+This patch changes only the AI Prototype Generator page layout.
+
+1. Back up your project.
+2. Extract this ZIP into your project root, preserving folders.
+3. Replace src/components/AIPrototypeGenerator.tsx when prompted.
+4. Restart the frontend (or let Vite hot-reload).
+
+The requirements form now sits at the top. The live prototype preview is placed underneath it and spans the available page width. The screen list remains on the left inside the preview, and the preview canvas uses the full remaining width.
+
+No backend, API keys, Jira, TestRail, Test Case, Test Scenario, authentication, or Figma plugin files are changed.

@@ -1,0 +1,115 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* Theme tokens are stored as space-separated RGB channels so Tailwind
+   opacity modifiers (bg-brand/10) keep working in both themes. */
+:root {
+  --bg: 245 241 233;
+  --surface: 255 253 248;
+  --raised: 250 246 238;
+  --ink: 22 20 31;
+  --muted: 107 104 120;
+  --line: 230 225 212;
+  --brand: 91 75 255;
+  --brand-soft: 236 233 255;
+  --accent: 255 107 74;
+  --ok: 18 165 116;
+  --warn: 217 145 0;
+  --danger: 229 72 77;
+  --info: 14 140 214;
+  color-scheme: light;
+}
+
+.dark {
+  --bg: 11 10 18;
+  --surface: 20 19 30;
+  --raised: 27 26 40;
+  --ink: 243 241 250;
+  --muted: 154 151 171;
+  --line: 40 38 58;
+  --brand: 139 123 255;
+  --brand-soft: 38 33 82;
+  --accent: 255 133 102;
+  --ok: 52 211 153;
+  --warn: 251 191 36;
+  --danger: 251 113 120;
+  --info: 56 189 248;
+  color-scheme: dark;
+}
+
+@layer base {
+  html {
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+  }
+  body {
+    @apply bg-bg font-sans text-ink;
+    min-height: 100vh;
+  }
+  /* soft atmospheric glow behind the content */
+  body::before {
+    content: '';
+    position: fixed;
+    inset: 0;
+    z-index: -1;
+    pointer-events: none;
+    background:
+      radial-gradient(60rem 30rem at 85% -10%, rgb(var(--brand) / 0.14), transparent 60%),
+      radial-gradient(40rem 26rem at -5% 20%, rgb(var(--accent) / 0.1), transparent 60%);
+  }
+  ::selection {
+    background: rgb(var(--brand) / 0.28);
+  }
+  :focus-visible {
+    outline: 2px solid rgb(var(--brand));
+    outline-offset: 2px;
+    border-radius: 8px;
+  }
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: rgb(var(--line)) transparent;
+  }
+}
+
+@layer components {
+  .card {
+    @apply rounded-3xl border border-line bg-surface shadow-card;
+  }
+  .eyebrow {
+    @apply font-mono text-[10.5px] font-medium uppercase tracking-[0.14em] text-muted;
+  }
+  .btn {
+    @apply inline-flex items-center justify-center gap-2 rounded-xl px-3.5 py-2 text-[13px] font-semibold transition duration-200 active:scale-[0.98] disabled:pointer-events-none disabled:opacity-50;
+  }
+  .btn-primary {
+    @apply btn bg-brand text-white shadow-lift hover:brightness-110;
+  }
+  .dark .btn-primary {
+    @apply text-[#0b0a12];
+  }
+  .btn-ghost {
+    @apply btn border border-line bg-surface text-ink hover:bg-raised;
+  }
+  .icon-btn {
+    @apply inline-flex h-10 w-10 items-center justify-center rounded-xl border border-line bg-surface text-muted transition duration-200 hover:text-ink hover:bg-raised active:scale-95;
+  }
+}
+
+.tabular {
+  font-variant-numeric: tabular-nums;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+/* Form controls used by the Jira and TestRail integration panel. */
+.input { min-height: 40px; border: 1px solid var(--line, rgba(128,128,128,.25)); border-radius: 10px; background: var(--surface, transparent); color: inherit; padding: 9px 12px; font: inherit; font-size: 13px; outline: none; }
+.input:focus { border-color: var(--brand, #7c6cf2); box-shadow: 0 0 0 3px rgba(124,108,242,.12); }

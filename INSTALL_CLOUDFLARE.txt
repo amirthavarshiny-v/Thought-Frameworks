@@ -1,0 +1,30 @@
+THOUGHT FRAMEWORKS - CLOUDFLARE WORKERS AI IMAGE GENERATION
+
+This patch changes only:
+  backend/app/routers/prototypes.py
+
+It replaces the OpenAI image-generation call with Cloudflare Workers AI:
+  @cf/black-forest-labs/flux-1-schnell
+
+Install:
+1. Back up your project.
+2. Extract this ZIP into the project root, preserving folders.
+3. Replace backend/app/routers/prototypes.py.
+4. In backend/.env, add:
+     CLOUDFLARE_ACCOUNT_ID=your_account_id
+     CLOUDFLARE_API_TOKEN=your_cloudflare_token
+5. Save the file and fully restart the FastAPI backend.
+6. Retry image generation in Thought Frameworks.
+
+Security:
+- Never commit or upload backend/.env.
+- Keep the API token on the backend only.
+- Do not put either value in frontend environment variables.
+
+Compatibility:
+- The endpoint still returns image_data_url, so the existing frontend response contract is unchanged.
+- This patch does not modify Gemini, Jira, TestRail, Figma, or React UI code.
+
+Validation:
+- Python syntax compilation passed.
+- Cloudflare's live API was not called from this environment; verify using your own configured account.

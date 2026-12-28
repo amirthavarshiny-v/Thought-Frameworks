@@ -1,0 +1,217 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Thought Frameworks Live Sync</title>
+  <style>
+    :root { color-scheme: light; font-family: Inter, system-ui, sans-serif; }
+    * { box-sizing: border-box; }
+    body { margin: 0; padding: 18px; color: #20202a; background: #f7f7fb; font-size: 12px; }
+    h1 { font-size: 17px; line-height: 1.2; margin: 0 0 6px; }
+    p { color: #696979; line-height: 1.5; margin: 6px 0 0; }
+    .card { background: white; border: 1px solid #e6e6ef; border-radius: 12px; padding: 13px; margin-top: 12px; }
+    label { display: block; color: #555568; font-size: 11px; font-weight: 700; margin-bottom: 6px; }
+    input { width: 100%; padding: 10px; border: 1px solid #dcdce8; border-radius: 8px; color: #252535; background: white; font-size: 12px; }
+    button { border: 0; border-radius: 9px; padding: 10px 12px; font-size: 12px; font-weight: 700; cursor: pointer; }
+    button:disabled { opacity: .45; cursor: not-allowed; }
+    .primary { width: 100%; color: white; background: #6654d9; margin-top: 9px; }
+    .secondary { width: 100%; color: #5142b3; background: #eeecff; margin-top: 9px; }
+    .status { display: flex; align-items: center; gap: 8px; font-weight: 700; }
+    .dot { width: 8px; height: 8px; border-radius: 50%; background: #a0a0af; }
+    .dot.on { background: #1a9b68; }
+    .message { color: #454558; white-space: pre-wrap; overflow-wrap: anywhere; }
+    .small { font-size: 10px; color: #818194; }
+    .step { margin-top: 8px; padding-left: 17px; color: #666678; line-height: 1.55; }
+    .step li { margin: 4px 0; }
+    .pill { display: inline-block; padding: 3px 7px; border-radius: 99px; background: #f0eff8; color: #5b5295; font-size: 10px; font-weight: 700; }
+  </style>
+</head>
+<body>
+  <h1>Thought Frameworks Live Sync</h1>
+  <p>Send prototype screens into this Figma file and sync edited screen frames back to your local app.</p>
+
+  <div class="card">
+    <div class="status"><span id="dot" class="dot"></span><span id="statusText">Not connected</span></div>
+    <p id="fileName" class="small">Open the target Figma file before connecting.</p>
+  </div>
+
+  <div class="card">
+    <label for="apiBase">THOUGHT FRAMEWORKS BACKEND URL</label>
+    <input id="apiBase" value="http://127.0.0.1:8000" spellcheck="false" />
+    <button id="connect" class="primary">Connect to local app</button>
+    <p class="small">Keep the app's backend running. The plugin checks for queued screen transfers while this panel is open.</p>
+  </div>
+
+  <div class="card">
+    <div class="pill">APP → FIGMA</div>
+    <p>In Thought Frameworks, choose a prototype and press <b>Send screens to Figma</b>. Each screen is added as a frame containing an editable image-fill layer. Existing matching frames are not duplicated.</p>
+  </div>
+
+  <div class="card">
+    <div class="pill">FIGMA → APP</div>
+    <p>Select one or more linked screen frames after editing them, then sync them back. The saved database images are replaced with the selected Figma render.</p>
+    <button id="syncBack" class="secondary">Sync selected screens back</button>
+  </div>
+
+  <div class="card">
+    <label>ACTIVITY</label>
+    <p id="message" class="message">Ready. Connect to the local backend to start.</p>
+  </div>
+
+  <ol class="step">
+    <li>Open the target Figma design file.</li>
+    <li>Run this plugin from <b>Plugins → Development</b>.</li>
+    <li>Connect to the local backend, then use the Figma Workspace page in Thought Frameworks.</li>
+  </ol>
+
+  <script>
+    const apiInput = document.getElementById('apiBase');
+    const connectButton = document.getElementById('connect');
+    const syncButton = document.getElementById('syncBack');
+    const statusText = document.getElementById('statusText');
+    const dot = document.getElementById('dot');
+    const message = document.getElementById('message');
+    const fileName = document.getElementById('fileName');
+    let apiBase = 'http://127.0.0.1:8000';
+    let polling = false;
+    let busy = false;
+    let timer = null;
+
+    function setStatus(connected, label) {
+      dot.classList.toggle('on', Boolean(connected));
+      statusText.textContent = label;
+    }
+
+    function baseUrl() {
+      return apiInput.value.trim().replace(/\/+$/, '');
+    }
+
+    async function request(path, options = {}) {
+      const response = await fetch(`${apiBase}${path}`, {
+        cache: 'no-store',
+        ...options,
+        headers: { ...(options.headers || {}) }
+      });
+      const payload = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(payload.detail || payload.message || `HTTP ${response.status}`);
+      return payload;
+    }
+
+    function schedulePoll(delay = 1800) {
+      if (timer) clearTimeout(timer);
+      if (polling) timer = setTimeout(poll, delay);
+    }
+
+    async function poll() {
+      if (!polling || busy) return;
+      try {
+        const result = await request('/api/prototypes/figma/jobs/next');
+        setStatus(true, 'Connected · waiting for screens');
+        if (result.job) {
+          busy = true;
+          message.textContent = `Receiving “${result.job.project_name}”…`;
+          parent.postMessage({ pluginMessage: { type: 'import-job', job: result.job } }, '*');
+          return;
+        }
+      } catch (error) {
+        setStatus(false, 'Backend not reachable');
+        message.textContent = error instanceof Error ? error.message : String(error);
+      }
+      schedulePoll(1800);
+    }
+
+    connectButton.addEventListener('click', () => {
+      apiBase = baseUrl();
+      if (!/^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(apiBase)) {
+        message.textContent = 'For this local bridge, use a localhost backend URL such as http://127.0.0.1:8000.';
+        return;
+      }
+      localStorage.setItem('tf-figma-bridge-api', apiBase);
+      polling = true;
+      setStatus(false, 'Connecting…');
+      message.textContent = 'Checking the local backend…';
+      if (timer) clearTimeout(timer);
+      void poll();
+    });
+
+    syncButton.addEventListener('click', () => {
+      if (!polling) {
+        message.textContent = 'Connect to the local app first.';
+        return;
+      }
+      message.textContent = 'Exporting the selected linked screen frame(s)…';
+      parent.postMessage({ pluginMessage: { type: 'sync-selected' } }, '*');
+    });
+
+    function bytesToDataUrl(values) {
+      const bytes = Array.isArray(values) ? values : Array.from(values || []);
+      let binary = '';
+      const chunkSize = 0x8000;
+      for (let offset = 0; offset < bytes.length; offset += chunkSize) {
+        binary += String.fromCharCode(...bytes.slice(offset, offset + chunkSize));
+      }
+      return `data:image/png;base64,${btoa(binary)}`;
+    }
+
+    window.onmessage = async (event) => {
+      const pluginMessage = event.data && event.data.pluginMessage;
+      if (!pluginMessage) return;
+
+      if (pluginMessage.type === 'ready') {
+        fileName.textContent = `Current file: ${pluginMessage.fileName} · ${pluginMessage.pageName}`;
+      }
+
+      if (pluginMessage.type === 'import-result') {
+        try {
+          await request(`/api/prototypes/figma/jobs/${encodeURIComponent(pluginMessage.jobId)}/complete`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              success: Boolean(pluginMessage.success),
+              message: pluginMessage.message || ''
+            })
+          });
+          message.textContent = pluginMessage.message || 'Figma import finished.';
+          if (pluginMessage.skippedNames && pluginMessage.skippedNames.length) {
+            message.textContent += ` Skipped existing: ${pluginMessage.skippedNames.join(', ')}.`;
+          }
+        } catch (error) {
+          message.textContent = `Figma placement finished, but the app did not receive the confirmation: ${error instanceof Error ? error.message : String(error)}`;
+        } finally {
+          busy = false;
+          schedulePoll(800);
+        }
+      }
+
+      if (pluginMessage.type === 'sync-exported') {
+        if (!pluginMessage.success) {
+          message.textContent = pluginMessage.message || 'Could not export selected screens.';
+          return;
+        }
+        try {
+          const images = pluginMessage.images.map(image => ({
+            screen_index: image.screen_index,
+            screen_name: image.screen_name,
+            data_url: bytesToDataUrl(image.bytes)
+          }));
+          const result = await request('/api/prototypes/figma/sync-back', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              prototype_id: pluginMessage.prototypeId,
+              images
+            })
+          });
+          message.textContent = result.message || `Synced ${images.length} screen(s) back to Thought Frameworks.`;
+        } catch (error) {
+          message.textContent = `Sync-back failed: ${error instanceof Error ? error.message : String(error)}`;
+        }
+      }
+    };
+
+    const savedBase = localStorage.getItem('tf-figma-bridge-api');
+    if (savedBase) apiInput.value = savedBase;
+  </script>
+</body>
+</html>

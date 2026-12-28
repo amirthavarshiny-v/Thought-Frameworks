@@ -1,0 +1,21 @@
+Thought Frameworks – Prototype Preview Modes Patch
+
+What changed
+- Adds Visual Preview, Interactive Preview, and Requirements tabs to the AI Prototype Generator.
+- Visual Preview shows only the generated image for the selected screen (or a Generate button when that screen has no image yet).
+- Completing image generation automatically switches to Visual Preview.
+- Interactive Preview keeps the existing component-based preview separate from the generated image.
+- Requirements keeps the screen purpose and extracted component details available without cluttering the visual mockup.
+- Keeps per-screen image storage; switching screens continues to show that screen's own image.
+
+Install
+1. Stop the Vite frontend.
+2. Extract this patch ZIP.
+3. Copy src/components/AIPrototypeGenerator.tsx into the matching path in your project, replacing the existing file.
+4. Restart the frontend (npm run dev).
+
+Only this frontend component is changed. No backend, Cloudflare credentials, .env files, Jira, or TestRail files are included.
+
+Validation
+- Source patch applied and JSX structure reviewed.
+- A TypeScript build could not be run in this environment because project dependencies (including vite/client types) are not installed here. Run npm install (if needed) and npm run build in your project to validate locally.

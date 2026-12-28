@@ -1,0 +1,55 @@
+{
+  "org": {"name": "Thought Frameworks", "healthScore": 91},
+  "stats": [
+    {"id":"projects","label":"Active Projects","value":12,"delta":"+2.4%","dir":"up","period":"vs last month","icon":"folder-kanban","tone":"brand","trend":[8,9,9,10,10,11,12]},
+    {"id":"pending","label":"Pending Actions","value":6,"delta":"-1","dir":"up","period":"vs last week","icon":"clock","tone":"warn","trend":[8,8,7,7,6,6,6]},
+    {"id":"users","label":"Active Users","value":48,"delta":"+8.1%","dir":"up","period":"vs last month","icon":"users","tone":"ok","trend":[32,35,36,40,42,45,48]},
+    {"id":"integrations","label":"Connected Integrations","value":7,"delta":"+1","dir":"up","period":"vs last month","icon":"plug","tone":"info","trend":[4,5,5,6,6,6,7]}
+  ],
+  "quickActions": [
+    {"id":"create","title":"Create project","hint":"Set up a new project workspace","icon":"plus","primary":true},
+    {"id":"users","title":"Manage users","hint":"Review user access and roles","icon":"users"},
+    {"id":"org","title":"Organization structure","hint":"View teams and business units","icon":"network"},
+    {"id":"integrations","title":"Integrations","hint":"Review connected tools","icon":"plug"},
+    {"id":"governance","title":"Governance","hint":"Review policies and controls","icon":"shield-check"}
+  ],
+  "adminActions": [
+    {"id":"a1","title":"Review privileged access","detail":"Two users have pending elevated-access reviews.","age":"2h ago","icon":"shield-alert","tone":"warn"},
+    {"id":"a2","title":"Approve project ownership","detail":"A project is waiting for an assigned owner.","age":"4h ago","icon":"user-check","tone":"info"},
+    {"id":"a3","title":"Reconnect GitHub","detail":"Repository synchronization needs attention.","age":"1d ago","icon":"github","tone":"danger"},
+    {"id":"a4","title":"Review audit policy","detail":"The quarterly audit policy needs review.","age":"2d ago","icon":"clipboard-check","tone":"info"},
+    {"id":"a5","title":"Check release readiness","detail":"One release checklist is incomplete.","age":"3d ago","icon":"rocket","tone":"warn"},
+    {"id":"a6","title":"Verify team membership","detail":"Confirm access for recently added members.","age":"4d ago","icon":"users","tone":"info"}
+  ],
+  "projects": [
+    {"id":"p1","name":"Fire Safety Platform","unit":"Engineering","owner":"Emma Wilson","setup":"Ready to Activate","integrations":["github","jira"],"activation":"Draft"},
+    {"id":"p2","name":"Project Alpha","unit":"commercial","owner":null,"setup":"Needs Review","integrations":[],"activation":"Draft"},
+    {"id":"p3","name":"Customer Experience Portal","unit":"Product","owner":"Alex Brown","setup":"Active","integrations":["github"],"activation":"Active"}
+  ],
+  "usersAccess": {
+    "total":{"value":48,"delta":"+8.1%"},
+    "rows":[
+      {"id":"admins","label":"Administrators","value":6,"note":"Full platform access","icon":"shield-check","tone":"brand"},
+      {"id":"managers","label":"Project Managers","value":12,"note":"Manage assigned projects","icon":"briefcase","tone":"info"},
+      {"id":"members","label":"Team Members","value":30,"note":"Standard workspace access","icon":"users","tone":"ok"}
+    ],
+    "roleMix":[{"label":"Admins","value":6},{"label":"Managers","value":12},{"label":"Members","value":30}]
+  },
+  "integrations":[
+    {"id":"github","name":"GitHub","status":"Attention Required","meta":"Repository connection","sync":"Last sync yesterday"},
+    {"id":"jenkins","name":"Jenkins","status":"Disconnected","meta":"Build automation","sync":"Not connected"},
+    {"id":"jira","name":"Jira Cloud","status":"Connected","meta":"Issue tracking","sync":"Synced recently"}
+  ],
+  "orgStructure":{"name":"Thought Frameworks","branches":[{"id":"engineering","label":"Engineering","count":18,"unit":"Engineering","icon":"code"},{"id":"product","label":"Product","count":12,"unit":"Product","icon":"layers"},{"id":"operations","label":"Operations","count":18,"unit":"Operations","icon":"settings"}],"projects":12},
+  "governance":[
+    {"id":"access","label":"Access Reviews","status":"In progress","detail":"Quarterly access review","tone":"warn","icon":"users"},
+    {"id":"audit","label":"Audit Readiness","status":"On track","detail":"Evidence collection is progressing","tone":"ok","icon":"clipboard-check"},
+    {"id":"policy","label":"Security Policies","status":"Current","detail":"Policies reviewed this quarter","tone":"info","icon":"shield-check"}
+  ],
+  "activity":[
+    {"id":"act1","text":"Fire Safety Platform created","who":"Emma Wilson","when":"3h ago","kind":"project"},
+    {"id":"act2","text":"GitHub connector needs attention","who":"System","when":"5h ago","kind":"integration"},
+    {"id":"act3","text":"New team member invited","who":"Alex Brown","when":"1d ago","kind":"user"},
+    {"id":"act4","text":"Security policy updated","who":"Priya Desai","when":"2d ago","kind":"policy"}
+  ]
+}
