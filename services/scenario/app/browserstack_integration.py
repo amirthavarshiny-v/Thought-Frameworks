@@ -1,19 +1,18 @@
 
-
-
-
 """BrowserStack account connection and Selenium execution reporting."""
 
+import csv
 import os
 import json
 import re
 import time
+from io import BytesIO, StringIO
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
 import httpx
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, HTTPException, Query, Response
 from pydantic import BaseModel, Field
 
 # Load services/scenario/.env if python-dotenv is installed.
@@ -289,7 +288,8 @@ def _make_ai_plan(
     test_title: str,
     test_steps: str,
     page_html: str,
-) -> list[dict]:
+    completed: list[str],
+) -> dict:
 
     from google import genai
 
@@ -309,10 +309,13 @@ def _make_ai_plan(
     ).strip()
 
     prompt = f'''
-You are a QA browser automation planner.
-Convert the test case into a JSON array only.
+You are a QA browser automation planner working one screen at a time.
+Plan only the next actions that can be done on the CURRENT page.
 
-Allowed operations:
+Return a JSON object only:
+{{"actions": [...], "done": false, "blocked": ""}}
+
+Allowed actions:
 
 - navigate: {{"op":"navigate","url":"absolute http(s) URL"}}
 - fill: {{"op":"fill","selector":"CSS selector","value":"literal test value"}}
@@ -321,18 +324,31 @@ Allowed operations:
 - assert_title: {{"op":"assert_title","expected":"expected title text"}}
 - wait: {{"op":"wait","seconds":1}}
 
-Use only selectors supported by the supplied DOM.
-Do not invent credentials or values.
-If a required element cannot be identified, return an empty array.
-Maximum 25 actions.
+Rules:
+- Use only valid CSS selectors supported by the supplied DOM (no :contains).
+- Do not invent credentials or values.
+- If you must log in only to reach the feature being tested, fill the values
+  {{{{TEST_EMAIL}}}} and {{{{TEST_PASSWORD}}}} exactly as written, even if the test case
+  contains sample credentials. The runner replaces them with a real test account.
+- Use the test case's own credentials only when login itself is what is being tested.
+- Stop the list after an action that changes the page; you will be shown the new page.
+- Before acting, check the URL, title and visible text. Never repeat a completed
+  action that already worked. If the expected result is already showing, return only
+  the assertion for it (selector "body" is allowed) and set "done" to true.
+- Set "done" to true only when these actions finish the test case, including
+  at least one assertion that checks the expected result.
+- If you cannot continue, return no actions and explain why in "blocked".
 
 Test case: {test_title}
 
 Test steps:
 {test_steps}
 
-Current page DOM (truncated):
-{page_html[:18000]}
+Actions already completed:
+{json.dumps(completed)}
+
+Current page:
+{page_html[:24000]}
 
 Return JSON only.
 '''
@@ -360,14 +376,13 @@ Return JSON only.
             detail="Gemini could not create a valid browser action plan.",
         ) from exc
 
-    if not isinstance(plan, list) or not plan or len(plan) > 25:
+    if not isinstance(plan, dict) or not isinstance(plan.get("actions"), list):
         raise HTTPException(
-            status_code=422,
-            detail=(
-                "AI could not identify executable browser actions. "
-                "Add clearer steps."
-            ),
+            status_code=502,
+            detail="Gemini could not create a valid browser action plan.",
         )
+
+    actions = plan["actions"]
 
     allowed = {
         "navigate",
@@ -378,7 +393,7 @@ Return JSON only.
         "wait",
     }
 
-    for item in plan:
+    for item in actions:
 
         if not isinstance(item, dict) or item.get("op") not in allowed:
             raise HTTPException(
@@ -396,6 +411,76 @@ Return JSON only.
             )
 
     return plan
+
+
+# Lists what is on screen. Large sites have far too much raw HTML to send to Gemini.
+PAGE_SNAPSHOT_JS = r"""
+const unique = s => { try { return document.querySelectorAll(s).length === 1; } catch (e) { return false; } };
+const selectorFor = el => {
+  const tag = el.tagName.toLowerCase();
+  if (el.id && unique('#' + CSS.escape(el.id))) return '#' + CSS.escape(el.id);
+  for (const name of ['data-testid', 'name', 'aria-label', 'placeholder', 'title', 'href']) {
+    const value = el.getAttribute(name);
+    if (value && value.length < 120) {
+      const s = tag + '[' + name + '="' + CSS.escape(value) + '"]';
+      if (unique(s)) return s;
+    }
+  }
+  const path = [];
+  for (let node = el; node && node !== document.body; node = node.parentElement) {
+    if (node !== el && node.id && unique('#' + CSS.escape(node.id))) {
+      path.unshift('#' + CSS.escape(node.id));
+      return path.join(' > ');
+    }
+    let n = 1;
+    for (let x = node.previousElementSibling; x; x = x.previousElementSibling) if (x.tagName === node.tagName) n++;
+    path.unshift(node.tagName.toLowerCase() + ':nth-of-type(' + n + ')');
+  }
+  return 'body > ' + path.join(' > ');
+};
+const visible = el => {
+  const box = el.getBoundingClientRect();
+  return box.width > 0 && box.height > 0 && box.bottom > 0 && box.top < window.innerHeight * 2
+    && getComputedStyle(el).visibility !== 'hidden';
+};
+const query = 'input:not([type=hidden]), textarea, select, button, a[href], [role=button], [role=link], [role=tab], h1, h2, h3';
+const controls = Array.from(document.querySelectorAll(query)).filter(visible).slice(0, 120).map(el => {
+  const label = (el.getAttribute('aria-label') || el.getAttribute('placeholder') || el.innerText || el.textContent || '')
+    .trim().replace(/\s+/g, ' ').slice(0, 80);
+  const type = el.getAttribute('type') ? ' type=' + el.getAttribute('type') : '';
+  return el.tagName.toLowerCase() + type + ' | ' + selectorFor(el) + ' | ' + label;
+});
+return {
+  url: location.href,
+  title: document.title,
+  controls: controls,
+  text: (document.body.innerText || '').slice(0, 4000)
+};
+"""
+
+
+def _read_page(driver) -> str:
+    """Wait for the screen to render, then return its HTML without styles or scripts."""
+    from selenium.common.exceptions import TimeoutException
+    from selenium.webdriver.support.ui import WebDriverWait
+
+    time.sleep(1.5)
+    try:
+        WebDriverWait(driver, 10).until(lambda d: d.execute_script(
+            "return document.readyState === 'complete' && "
+            "!!document.querySelector('input, button, a, select, textarea')"
+        ))
+    except TimeoutException:
+        pass
+
+    snapshot = driver.execute_script(PAGE_SNAPSHOT_JS)
+    return (
+        f"URL: {snapshot['url']}\nTitle: {snapshot['title']}\n\n"
+        "Visible controls (use these selectors exactly):\n"
+        + "\n".join(snapshot["controls"])
+        + "\n\nVisible text:\n"
+        + snapshot["text"]
+    )
 
 
 # --------------------------------------------------
@@ -503,7 +588,7 @@ def _execute_selenium(
                 "projectName": "Thought Frameworks",
                 "buildName": payload.build_name,
                 "sessionName": payload.session_name,
-                "local": True,
+                "local": urlparse(payload.application_url).hostname in {"localhost", "127.0.0.1"},
             }
             options.set_capability("bstack:options", bstack_options)
 
@@ -532,130 +617,169 @@ def _execute_selenium(
         # Open the target application.
         driver.get(payload.application_url)
 
-        # Ask Gemini to create executable browser actions.
-        plan = _make_ai_plan(
-            payload.test_case_title,
-            payload.test_steps,
-            driver.page_source,
-        )
+        # Plan and run the test one screen at a time.
+        completed: list[str] = []
+        done = False
 
-        # Execute each generated Selenium action.
-        for action in plan:
+        for _ in range(8):
 
-            op = action["op"]
+            plan = _make_ai_plan(
+                payload.test_case_title,
+                payload.test_steps,
+                _read_page(driver),
+                completed,
+            )
+            actions = plan["actions"]
+            done = plan.get("done") is True
 
-            try:
+            if not actions and not done:
+                raise ValueError(
+                    "Could not continue: "
+                    + str(plan.get("blocked") or "no matching element on this page.")
+                )
 
-                if op == "navigate":
+            if len(completed) + len(actions) > 25:
+                raise ValueError("Stopped after too many browser actions.")
 
-                    target = action.get("url", "")
+            # Execute each generated Selenium action.
+            for action in actions:
 
-                    if urlparse(target).scheme not in {"http", "https"}:
-                        raise ValueError(
-                            "Only http/https navigation is allowed."
+                op = action["op"]
+
+                try:
+
+                    if op == "navigate":
+
+                        target = action.get("url", "")
+
+                        if urlparse(target).scheme not in {"http", "https"}:
+                            raise ValueError(
+                                "Only http/https navigation is allowed."
+                            )
+
+                        driver.get(target)
+
+                        detail = f"Opened {target}"
+
+                    elif op == "fill":
+
+                        element = WebDriverWait(
+                            driver,
+                            10,
+                        ).until(
+                            EC.presence_of_element_located(
+                                (By.CSS_SELECTOR, action["selector"])
+                            )
                         )
 
-                    driver.get(target)
+                        value = str(action.get("value", ""))
 
-                    detail = f"Opened {target}"
+                        # The real test login stays here; Gemini only sees placeholders.
+                        for placeholder, name in (
+                            ("{{TEST_EMAIL}}", "TEST_LOGIN_EMAIL"),
+                            ("{{TEST_PASSWORD}}", "TEST_LOGIN_PASSWORD"),
+                        ):
+                            if placeholder in value:
+                                secret = os.getenv(name, "")
+                                if not secret:
+                                    raise ValueError(f"Add {name} to services/scenario/.env.")
+                                value = value.replace(placeholder, secret)
 
-                elif op == "fill":
+                        element.clear()
+                        element.send_keys(value)
 
-                    element = WebDriverWait(
-                        driver,
-                        10,
-                    ).until(
-                        EC.presence_of_element_located(
-                            (By.CSS_SELECTOR, action["selector"])
-                        )
-                    )
+                        detail = "Entered the supplied test value."
 
-                    element.clear()
-                    element.send_keys(str(action.get("value", "")))
+                    elif op == "click":
 
-                    detail = "Entered the supplied test value."
-
-                elif op == "click":
-
-                    element = WebDriverWait(
-                        driver,
-                        10,
-                    ).until(
-                        EC.element_to_be_clickable(
-                            (By.CSS_SELECTOR, action["selector"])
-                        )
-                    )
-
-                    element.click()
-
-                    detail = "Clicked the identified element."
-
-                elif op == "assert_text":
-
-                    element = WebDriverWait(
-                        driver,
-                        10,
-                    ).until(
-                        EC.visibility_of_element_located(
-                            (By.CSS_SELECTOR, action["selector"])
-                        )
-                    )
-
-                    expected = str(action.get("expected", ""))
-
-                    if expected.lower() not in element.text.lower():
-                        raise AssertionError(
-                            f"Expected text not found: {expected}"
+                        element = WebDriverWait(
+                            driver,
+                            10,
+                        ).until(
+                            EC.element_to_be_clickable(
+                                (By.CSS_SELECTOR, action["selector"])
+                            )
                         )
 
-                    detail = f"Verified visible text: {expected}"
+                        element.click()
 
-                elif op == "assert_title":
+                        detail = "Clicked the identified element."
 
-                    expected = str(action.get("expected", ""))
+                    elif op == "assert_text":
 
-                    WebDriverWait(
-                        driver,
-                        10,
-                    ).until(
-                        lambda d: expected.lower() in d.title.lower()
-                    )
-
-                    detail = (
-                        f"Verified page title contains: {expected}"
-                    )
-
-                elif op == "wait":
-
-                    import time
-
-                    time.sleep(
-                        min(
-                            max(float(action.get("seconds", 1)), 0),
-                            5,
+                        element = WebDriverWait(
+                            driver,
+                            10,
+                        ).until(
+                            EC.visibility_of_element_located(
+                                (By.CSS_SELECTOR, action["selector"])
+                            )
                         )
-                    )
 
-                    detail = "Wait completed."
+                        expected = str(action.get("expected", ""))
 
-                else:
-                    raise ValueError("Unsupported action.")
+                        if expected.lower() not in element.text.lower():
+                            raise AssertionError(
+                                f"Expected text not found: {expected}"
+                            )
 
-                step_results.append({
-                    "action": op,
-                    "status": "passed",
-                    "details": detail,
-                })
+                        detail = f"Verified visible text: {expected}"
 
-            except Exception as exc:
+                    elif op == "assert_title":
 
-                step_results.append({
-                    "action": op,
-                    "status": "failed",
-                    "details": str(exc)[:500],
-                })
+                        expected = str(action.get("expected", ""))
 
-                raise
+                        WebDriverWait(
+                            driver,
+                            10,
+                        ).until(
+                            lambda d: expected.lower() in d.title.lower()
+                        )
+
+                        detail = (
+                            f"Verified page title contains: {expected}"
+                        )
+
+                    elif op == "wait":
+
+                        time.sleep(
+                            min(
+                                max(float(action.get("seconds", 1)), 0),
+                                5,
+                            )
+                        )
+
+                        detail = "Wait completed."
+
+                    else:
+                        raise ValueError("Unsupported action.")
+
+                    step_results.append({
+                        "action": op,
+                        "status": "passed",
+                        "details": detail,
+                    })
+
+                except Exception as exc:
+
+                    step_results.append({
+                        "action": op,
+                        "status": "failed",
+                        "details": str(exc)[:500],
+                    })
+
+                    raise
+
+                completed.append(json.dumps(action))
+
+            if done:
+                break
+
+        if not done:
+            raise ValueError("The test case was not finished within 8 screens.")
+
+        if not any(item["action"].startswith("assert") for item in step_results):
+            raise ValueError("Actions ran, but the expected result was never checked.")
 
         status = "passed"
 
@@ -744,6 +868,150 @@ def _execute_selenium(
 # --------------------------------------------------
 # Execute test API
 # --------------------------------------------------
+
+# --------------------------------------------------
+# Export execution results
+# --------------------------------------------------
+
+class ExportStep(BaseModel):
+    action: str | None = None
+    status: str | None = None
+    details: str | None = None
+
+
+class ExportResult(BaseModel):
+    id: str = ""
+    title: str = ""
+    status: str = ""
+    message: str | None = None
+    session_url: str | None = None
+    steps: list[ExportStep] = Field(default_factory=list)
+
+
+class ExportRequest(BaseModel):
+    application_url: str = ""
+    environment: str = ""
+    results: list[ExportResult] = Field(min_length=1)
+
+
+EXPORT_HEADERS = [
+    "Test Case ID", "Title", "Result", "Message", "Step", "Action",
+    "Step Status", "Step Details", "Application URL", "Environment", "Session URL",
+]
+
+
+def _clean_cell(value) -> str:
+    """Remove control characters and stop spreadsheet formula injection."""
+    text = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f]", "", "" if value is None else str(value))
+    return "'" + text if text.startswith(("=", "+", "-", "@", "\t", "\r")) else text
+
+
+def _export_rows(report: ExportRequest) -> list[list[str]]:
+    rows = []
+    for result in report.results:
+        # One row per step; a case that never reached a step still gets one row.
+        for number, step in enumerate(result.steps or [ExportStep()], start=1):
+            rows.append([_clean_cell(value) for value in [
+                result.id, result.title, result.status.upper(), result.message,
+                number if result.steps else "", step.action, step.status, step.details,
+                report.application_url, report.environment, result.session_url,
+            ]])
+    return rows
+
+
+def _export_pdf(report: ExportRequest) -> bytes:
+    from xml.sax.saxutils import escape
+    from reportlab.lib import colors
+    from reportlab.lib.pagesizes import A4
+    from reportlab.lib.styles import getSampleStyleSheet
+    from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table
+
+    styles = getSampleStyleSheet()
+    body = styles["BodyText"]
+
+    def text(value, style=body):
+        return Paragraph(escape(str(value or "")), style)
+
+    passed = sum(1 for result in report.results if result.status == "passed")
+    story = [
+        text("BrowserStack Execution Report", styles["Title"]),
+        text(f"Application: {report.application_url}"),
+        text(f"Environment: {report.environment}"),
+        text(f"Passed: {passed} of {len(report.results)}"),
+    ]
+
+    for result in report.results:
+        story += [
+            Spacer(1, 12),
+            text(f"{result.id} - {result.title}", styles["Heading2"]),
+            text(f"Result: {result.status.upper()}"),
+            text(result.message),
+        ]
+        if result.session_url:
+            story.append(text(f"Session: {result.session_url}"))
+        if result.steps:
+            table = [["#", "Action", "Status", "Details"]] + [
+                [str(number), text(step.action), text(step.status), text(step.details)]
+                for number, step in enumerate(result.steps, start=1)
+            ]
+            story += [Spacer(1, 6), Table(
+                table, colWidths=[25, 75, 55, 300], repeatRows=1,
+                style=[("GRID", (0, 0), (-1, -1), 0.4, colors.grey),
+                       ("BACKGROUND", (0, 0), (-1, 0), colors.lightgrey),
+                       ("VALIGN", (0, 0), (-1, -1), "TOP")],
+            )]
+
+    output = BytesIO()
+    SimpleDocTemplate(output, pagesize=A4, leftMargin=40, rightMargin=40).build(story)
+    return output.getvalue()
+
+
+@router.post("/export/{file_format}")
+def browserstack_export(file_format: str, report: ExportRequest):
+    if file_format == "csv":
+        buffer = StringIO(newline="")
+        writer = csv.writer(buffer)
+        writer.writerow(EXPORT_HEADERS)
+        writer.writerows(_export_rows(report))
+        content = buffer.getvalue().encode("utf-8-sig")
+        media_type = "text/csv; charset=utf-8"
+
+    elif file_format == "xlsx":
+        from openpyxl import Workbook
+        from openpyxl.styles import Alignment, Font
+
+        workbook = Workbook()
+        sheet = workbook.active
+        sheet.title = "Execution Results"
+        sheet.append(EXPORT_HEADERS)
+        for row in _export_rows(report):
+            sheet.append(row)
+        for index, width in enumerate([16, 40, 10, 45, 6, 14, 12, 45, 30, 26, 40]):
+            sheet.column_dimensions[chr(ord("A") + index)].width = width
+        for row in sheet.iter_rows():
+            for cell in row:
+                cell.alignment = Alignment(vertical="top", wrap_text=True)
+        for cell in sheet[1]:
+            cell.font = Font(bold=True)
+        sheet.freeze_panes = "A2"
+        output = BytesIO()
+        workbook.save(output)
+        content = output.getvalue()
+        media_type = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+
+    elif file_format == "pdf":
+        content = _export_pdf(report)
+        media_type = "application/pdf"
+
+    else:
+        raise HTTPException(status_code=400, detail="Export format must be xlsx, csv or pdf.")
+
+    return Response(
+        content,
+        media_type=media_type,
+        headers={"Content-Disposition": f'attachment; filename="browserstack-results.{file_format}"'},
+    )
+
 
 @router.post("/execute")
 async def browserstack_execute(

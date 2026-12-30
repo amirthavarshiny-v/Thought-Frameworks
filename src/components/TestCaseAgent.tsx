@@ -16,6 +16,7 @@ interface ExecutionStep {
 interface TestCase {
   test_case_id?: string;
   title: string;
+  requirement_name?: string;
   requirement_id?: string;
   user_story_id?: string;
   scenario_id?: string;
@@ -53,6 +54,7 @@ function App() {
   const [scenarioId, setScenarioId] = useState("");
   const [scenario, setScenario] = useState("");
   const [requirementId, setRequirementId] = useState("");
+  const [requirementName, setRequirementName] = useState("");
   const [acceptanceCriteria, setAcceptanceCriteria] = useState("");
   const [priority, setPriority] = useState("Medium");
 
@@ -204,6 +206,7 @@ function App() {
           JSON.stringify(criteria)
         );
         formData.append("priority", priority);
+        formData.append("requirement_name", requirementName.trim());
 
         response = await fetch(
           `${API_URL}/generate-test-cases-from-file`,
@@ -221,7 +224,9 @@ function App() {
           priority,
         };
 
-        response = await fetch(`${API_URL}/generate-test-cases`, {
+        const query = new URLSearchParams({ requirement_name: requirementName.trim() });
+
+        response = await fetch(`${API_URL}/generate-test-cases?${query}`, {
           method: "POST",
           headers: {
             "Content-Type": "application/json",
@@ -379,6 +384,7 @@ function App() {
       const worksheetData = cases.map((item) => ({
         "Test Case ID": item.test_case_id || "",
         "Title": item.title || "",
+        "Requirement Name": item.requirement_name || "",
         "Requirement ID": item.requirement_id || item.user_story_id || "",
         "Scenario ID": item.scenario_id || "",
         "Acceptance Criteria ID": Array.isArray(item.acceptance_criteria_id)
@@ -429,6 +435,7 @@ function App() {
       const headers = [
         "Test Case ID",
         "Title",
+        "Requirement Name",
         "Requirement ID",
         "Scenario ID",
         "Test Case Type",
@@ -446,6 +453,7 @@ function App() {
       const rows = cases.map((item) => [
         item.test_case_id,
         item.title,
+        item.requirement_name,
         item.requirement_id || item.user_story_id,
         item.scenario_id,
         item.test_case_type,
@@ -517,6 +525,13 @@ function App() {
 
   const filteredTestCases = filterCases(testCases);
   const filteredHistory = filterCases(previousTestCases);
+
+  // History grouped under each requirement name.
+  const historyGroups = filteredHistory.reduce((groups, item) => {
+    const name = item.requirement_name || "Older test cases (no requirement name)";
+    groups.set(name, [...(groups.get(name) ?? []), item]);
+    return groups;
+  }, new Map<string, TestCase[]>());
 
   const openReviewPanel = (testCase: TestCase, decision: "Approved" | "Rejected") => {
     setReviewTarget(testCase);
@@ -782,6 +797,22 @@ function App() {
               <span>Upload your requirement document.</span>
               <small>DOCUMENT UPLOAD →</small>
             </button>
+          </div>
+
+          <div className="form-group">
+            <label htmlFor="requirementName">
+              Requirement Name <span className="optional-label">OPTIONAL</span>
+            </label>
+            <input
+              id="requirementName"
+              type="text"
+              placeholder="e.g. Food Delivery App - Login Page"
+              value={requirementName}
+              onChange={(e) => setRequirementName(e.target.value)}
+            />
+            <span className="field-hint">
+              Test cases are saved under this name. If left empty, the file name or first line is used.
+            </span>
           </div>
 
           <div className="form-grid">
@@ -1119,7 +1150,12 @@ function App() {
                     </button>
                   </div>
 
-                  {filteredHistory.map(renderTestCase)}
+                  {Array.from(historyGroups, ([name, cases]) => (
+                    <div key={name}>
+                      <h3 className="output-heading">{name} ({cases.length})</h3>
+                      {cases.map(renderTestCase)}
+                    </div>
+                  ))}
                 </>
               )}
             </>

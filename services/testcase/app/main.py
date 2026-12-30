@@ -41,6 +41,10 @@ app.add_middleware(
 
 generator = TestCaseGenerator()
 
+# One document per requirement, with its test cases inside (same database as before).
+# The old test_cases collection is only read, so earlier history stays visible.
+requirement_cases_collection = test_cases_collection.database["requirement_test_cases"]
+
 SUPPORTED_EXTENSIONS = (
     ".docx", ".xlsx", ".xls", ".pdf", ".txt", ".csv", ".pptx",
     ".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp",
@@ -53,6 +57,11 @@ class TestCaseReviewRequest(BaseModel):
     comment: str = Field(default="", max_length=2000)
 
 
+class TestRailProjectRequest(BaseModel):
+    name: str = Field(min_length=1, max_length=250)
+    section_name: str = Field(default="Test Cases", min_length=1, max_length=250)
+
+
 class TestRailPushRequest(BaseModel):
     project_id: int
     section_id: int
@@ -60,18 +69,43 @@ class TestRailPushRequest(BaseModel):
     test_cases: list[dict[str, Any]] = Field(min_length=1)
 
 
-def _save_cases(result):
+def _requirement_name(typed_name: str | None, fallback: str) -> str:
+    # Use the typed name; otherwise the first non-empty line of the fallback text.
+    for text in (typed_name, fallback):
+        for line in (text or "").splitlines():
+            name = " ".join(line.strip().lstrip("#").split())
+            if name:
+                return name[:120]
+    return "Untitled requirement"
+
+
+def _save_cases(result, requirement_name: str, requirement_text: str, file_name: str | None = None):
     documents = [
-        case.model_dump() if hasattr(case, "model_dump") else case
+        case.model_dump() if hasattr(case, "model_dump") else dict(case)
         for case in result
     ]
+    now = datetime.now(timezone.utc)
     try:
-        test_cases_collection.insert_many(documents)
+        # Same requirement name: new cases are added, earlier ones (and their reviews) are kept.
+        requirement_cases_collection.update_one(
+            {"requirement_name": requirement_name},
+            {
+                "$set": {
+                    "file_name": file_name,
+                    "requirement_text": requirement_text,
+                    "updated_at": now,
+                },
+                "$setOnInsert": {"created_at": now},
+                "$push": {"test_cases": {"$each": documents}},
+            },
+            upsert=True,
+        )
     except Exception as error:
         raise HTTPException(
             status_code=503,
             detail=f"Test cases were generated but could not be saved to history. Check MongoDB: {error}",
         )
+    return [{**document, "requirement_name": requirement_name} for document in documents]
 
 
 async def _read_upload(file: UploadFile):
@@ -124,6 +158,7 @@ async def generate_test_cases_from_file(
     requirement_id: str | None = Form(default=None),
     acceptance_criteria_id: str = Form(default="[]"),
     priority: str | None = Form(default=None),
+    requirement_name: str | None = Form(default=None),
 ):
     try:
         filename, content = await _read_upload(file)
@@ -146,7 +181,9 @@ async def generate_test_cases_from_file(
         )
         result = generator.generate(scenario)
         if result:
-            _save_cases(result)
+            # Default name for uploads is the file name without its extension.
+            name = _requirement_name(requirement_name, os.path.splitext(filename)[0])
+            result = _save_cases(result, name, extracted_text, filename)
         return result
     except ValueError as error:
         raise HTTPException(status_code=422, detail=str(error))
@@ -159,11 +196,12 @@ async def generate_test_cases_from_file(
 
 
 @app.post("/generate-test-cases")
-async def generate_test_cases(scenario: ScenarioInput):
+async def generate_test_cases(scenario: ScenarioInput, requirement_name: str | None = Query(default=None)):
     try:
         result = generator.generate(scenario)
         if result:
-            _save_cases(result)
+            name = _requirement_name(requirement_name, scenario.scenario)
+            result = _save_cases(result, name, scenario.scenario)
         return result
     except HTTPException:
         raise
@@ -174,7 +212,13 @@ async def generate_test_cases(scenario: ScenarioInput):
 @app.get("/test-cases")
 def get_test_cases():
     try:
-        return list(test_cases_collection.find({}, {"_id": 0}).sort("_id", -1))
+        cases = []
+        for requirement in requirement_cases_collection.find().sort("updated_at", -1):
+            for case in reversed(requirement.get("test_cases", [])):
+                cases.append({**case, "requirement_name": requirement["requirement_name"]})
+        # Records saved before this change have no requirement name.
+        cases.extend(test_cases_collection.find({}, {"_id": 0}).sort("_id", -1))
+        return cases
     except Exception as error:
         raise HTTPException(status_code=503, detail=f"Could not retrieve history. Check MongoDB: {error}")
 
@@ -187,16 +231,26 @@ def review_test_case(test_case_id: str, request: TestCaseReviewRequest):
     if decision == "Rejected" and not request.comment.strip():
         raise HTTPException(status_code=400, detail="A rejection reason is required.")
 
+    review = {
+        "review_status": decision,
+        "reviewed_by": request.reviewed_by.strip(),
+        "review_comment": request.comment.strip(),
+        "reviewed_at": datetime.now(timezone.utc).isoformat(),
+    }
+
     try:
-        result = test_cases_collection.update_one(
-            {"test_case_id": test_case_id},
-            {"$set": {
-                "review_status": decision,
-                "reviewed_by": request.reviewed_by.strip(),
-                "review_comment": request.comment.strip(),
-                "reviewed_at": datetime.now(timezone.utc).isoformat(),
-            }},
+        match = {"test_cases.test_case_id": test_case_id}
+        result = requirement_cases_collection.update_one(
+            match,
+            {"$set": {f"test_cases.$.{key}": value for key, value in review.items()}},
         )
+        if result.matched_count:
+            requirement = requirement_cases_collection.find_one(match)
+            saved = next(c for c in requirement["test_cases"] if c.get("test_case_id") == test_case_id)
+            return {**saved, "requirement_name": requirement["requirement_name"]}
+
+        # Fall back to records saved before this change.
+        result = test_cases_collection.update_one({"test_case_id": test_case_id}, {"$set": review})
         if result.matched_count == 0:
             raise HTTPException(status_code=404, detail="Saved test case was not found.")
         saved = test_cases_collection.find_one({"test_case_id": test_case_id}, {"_id": 0})
@@ -226,6 +280,14 @@ def test_testrail_connection():
 def get_testrail_projects():
     try:
         return testrail_service.get_projects()
+    except Exception as error:
+        raise HTTPException(status_code=502, detail=str(error))
+
+
+@app.post("/testrail/projects")
+def create_testrail_project(request: TestRailProjectRequest):
+    try:
+        return testrail_service.create_project(request.name.strip(), request.section_name.strip())
     except Exception as error:
         raise HTTPException(status_code=502, detail=str(error))
 

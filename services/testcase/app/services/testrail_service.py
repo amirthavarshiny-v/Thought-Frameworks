@@ -92,6 +92,19 @@ class TestRailService:
             ],
         }
 
+    def create_project(self, name: str, section_name: str):
+        # suite_mode 1 = single suite, the simplest TestRail project type.
+        project = self._request("POST", "add_project", {"name": name, "suite_mode": 1})
+        result = {"id": project.get("id"), "name": project.get("name", name), "section_error": None}
+
+        # A new project has no sections, and test cases can only be sent to a section.
+        try:
+            self._request("POST", f"add_section/{result['id']}", {"name": section_name})
+        except RuntimeError as error:
+            result["section_error"] = str(error)
+
+        return result
+
     def get_suites(self, project_id: int):
         result = self._request("GET", f"get_suites/{project_id}")
         return result if isinstance(result, list) else result.get("suites", [])

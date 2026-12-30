@@ -1,3 +1,4 @@
+
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import {
   Activity, ArrowRight, CheckCircle2, CircleAlert, Cloud,
@@ -6,6 +7,33 @@ import {
 } from 'lucide-react'
 
 const API_URL = '/api/scenario/api/browserstack'
+const TEST_CASE_API = '/api/testcase'
+
+type SavedCase = {
+  test_case_id?: string; requirement_name?: string; title?: string; priority?: string
+  preconditions?: string[] | string; test_data?: unknown; expected_result?: string; review_status?: string
+  execution_steps?: Array<string | { action?: string; test_action?: string; expected_result?: string }>
+}
+type RunResult = {
+  id: string; title: string; status: string; message?: string; session_url?: string | null
+  steps?: { action?: string; status?: string; details?: string }[]
+}
+
+// Turns a saved test case into the plain-text steps the Selenium planner reads.
+function stepsText(item: SavedCase) {
+  const lines: string[] = []
+  const preconditions = Array.isArray(item.preconditions) ? item.preconditions.join('; ') : item.preconditions
+  if (preconditions) lines.push(`Preconditions: ${preconditions}`)
+  if (item.test_data && (typeof item.test_data !== 'object' || Object.keys(item.test_data).length))
+    lines.push(`Test data: ${typeof item.test_data === 'string' ? item.test_data : JSON.stringify(item.test_data)}`)
+  ;(item.execution_steps || []).forEach((step, index) => {
+    const action = typeof step === 'string' ? step : step.action || step.test_action || ''
+    const expected = typeof step === 'string' ? '' : step.expected_result || ''
+    lines.push(`${index + 1}. ${action}${expected ? ` (Expected: ${expected})` : ''}`)
+  })
+  if (item.expected_result) lines.push(`Overall expected result: ${item.expected_result}`)
+  return lines.join('\n').slice(0, 12000)
+}
 
 type BrowserOption = {
   os?: string
@@ -71,17 +99,51 @@ export default function BrowserStackPage() {
   const [selectedVersion, setSelectedVersion] = useState('latest')
   const [applicationUrl, setApplicationUrl] = useState('https://example.com')
   const [buildName, setBuildName] = useState('Thought Frameworks Regression')
-  const [sessionName, setSessionName] = useState('AI generated test case')
   const [activeMode, setActiveMode] = useState<'manual' | 'automation'>('automation')
   const [loading, setLoading] = useState(false)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
-  const [testCaseTitle, setTestCaseTitle] = useState('')
-  const [testSteps, setTestSteps] = useState('')
+  const [savedCases, setSavedCases] = useState<SavedCase[]>([])
+  const [casesLoading, setCasesLoading] = useState(false)
+  const [casesError, setCasesError] = useState('')
+  const [selectedIds, setSelectedIds] = useState<string[]>([])
+  const [openGroups, setOpenGroups] = useState<string[]>([])
+  const [previewId, setPreviewId] = useState<string | null>(null)
   const [executionMode, setExecutionMode] = useState<'browserstack' | 'local'>('browserstack')
   const [executing, setExecuting] = useState(false)
-  const [executionResult, setExecutionResult] = useState<any>(null)
+  const [results, setResults] = useState<RunResult[]>([])
+
+  const loadCases = useCallback(async () => {
+    setCasesLoading(true)
+    setCasesError('')
+    try {
+      const response = await fetch(`${TEST_CASE_API}/test-cases`)
+      const data = await response.json().catch(() => null)
+      if (!response.ok || !data) throw new Error(messageFrom(data, 'Could not load saved test cases.'))
+      const rows: SavedCase[] = Array.isArray(data) ? data : data.test_cases ?? []
+      // Only cases with an ID and steps can be run.
+      const usable = rows.filter(item => item.test_case_id && item.execution_steps?.length)
+      setSavedCases(usable)
+      setSelectedIds(old => old.filter(id => usable.some(item => item.test_case_id === id)))
+    } catch (e) {
+      setCasesError(e instanceof Error ? e.message : 'Could not load saved test cases.')
+    } finally {
+      setCasesLoading(false)
+    }
+  }, [])
+
+  useEffect(() => { void loadCases() }, [loadCases])
+
+  const groups = useMemo(() => {
+    const map = new Map<string, SavedCase[]>()
+    savedCases.forEach(item => {
+      const name = item.requirement_name || 'Older test cases (no requirement name)'
+      if (!map.has(name)) map.set(name, [])
+      map.get(name)!.push(item)
+    })
+    return Array.from(map)
+  }, [savedCases])
 
 
   const loadData = useCallback(async () => {
@@ -190,25 +252,63 @@ export default function BrowserStackPage() {
   }
 
 
+  // Runs the selected test cases one after another, one browser session each.
   const runAutomatedTest = async () => {
-    setExecuting(true); setError(''); setNotice(''); setExecutionResult(null)
+    const selected = savedCases.filter(item => selectedIds.includes(item.test_case_id!))
+    setExecuting(true); setError(''); setNotice(''); setResults([])
+    let passed = 0
+    for (const [index, item] of selected.entries()) {
+      const id = item.test_case_id!
+      const title = item.title || id
+      setNotice(`Running ${index + 1} of ${selected.length}: ${title}`)
+      let result: RunResult
+      try {
+        const response = await fetch(`${API_URL}/execute`, {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            application_url: applicationUrl.trim(), execution_mode: executionMode,
+            browser: selectedBrowser, os: selectedOS, browser_version: selectedVersion,
+            build_name: buildName.trim(), session_name: `${id} ${title}`.slice(0, 100),
+            test_case_title: title.slice(0, 200), test_steps: stepsText(item),
+          }),
+        })
+        const data = await response.json()
+        if (!response.ok) throw new Error(messageFrom(data, 'Selenium execution failed.'))
+        result = { ...data, id, title }
+      } catch (e) {
+        result = { id, title, status: 'error', message: e instanceof Error ? e.message : 'Could not execute the Selenium test.' }
+      }
+      if (result.status === 'passed') passed += 1
+      setResults(old => [...old, result])
+    }
+    setNotice(`Execution finished: ${passed} of ${selected.length} passed.`)
+    setExecuting(false)
+    await loadData()
+  }
+
+  const exportResults = async (format: 'xlsx' | 'csv' | 'pdf') => {
+    setError('')
     try {
-      const response = await fetch(`${API_URL}/execute`, {
+      const response = await fetch(`${API_URL}/export/${format}`, {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          application_url: applicationUrl.trim(), execution_mode: executionMode,
-          browser: selectedBrowser, os: selectedOS, browser_version: selectedVersion,
-          build_name: buildName.trim(), session_name: sessionName.trim(),
-          test_case_title: testCaseTitle.trim(), test_steps: testSteps.trim(),
+          application_url: applicationUrl.trim(),
+          environment: executionMode === 'local' ? `Local machine, ${selectedBrowser}` : `${selectedBrowser} ${selectedVersion}, ${selectedOS}`,
+          results,
         }),
       })
-      const data = await response.json()
-      if (!response.ok) throw new Error(messageFrom(data, 'Selenium execution failed.'))
-      setExecutionResult(data); setNotice(data.message || 'Execution finished.')
-      await loadData()
+      if (!response.ok) throw new Error(messageFrom(await response.json().catch(() => null), 'Could not export the results.'))
+      const url = URL.createObjectURL(await response.blob())
+      const link = document.createElement('a')
+      link.href = url
+      link.download = `browserstack-results.${format}`
+      document.body.appendChild(link)
+      link.click()
+      link.remove()
+      URL.revokeObjectURL(url)
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'Could not execute the Selenium test.')
-    } finally { setExecuting(false) }
+      setError(e instanceof Error ? e.message : 'Could not export the results.')
+    }
   }
 
   const loadBuild = async (id: string) => {
@@ -383,7 +483,7 @@ export default function BrowserStackPage() {
                 <div>
                   <div className="eyebrow">Step 3 · Automation setup</div>
                   <h3 className="mt-1 font-display text-lg font-semibold">Run your Selenium test</h3>
-                  <p className="mt-1 text-sm text-muted">Choose the target application, browser and execution platform. Paste the test steps and run them directly from this page.</p>
+                  <p className="mt-1 text-sm text-muted">Choose the target application, browser and execution platform. Then pick saved test cases and run them from this page.</p>
                 </div>
                 <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
                   <label className="text-xs font-semibold">Application URL
@@ -408,9 +508,6 @@ export default function BrowserStackPage() {
                   <label className="text-xs font-semibold">Build name
                     <input className="input mt-1.5 w-full" value={buildName} onChange={e => setBuildName(e.target.value)} maxLength={100}/>
                   </label>
-                  <label className="text-xs font-semibold">Test session name
-                    <input className="input mt-1.5 w-full" value={sessionName} onChange={e => setSessionName(e.target.value)} maxLength={100}/>
-                  </label>
                 </div>
 
                 {!desktopOptions.length && (
@@ -431,35 +528,79 @@ export default function BrowserStackPage() {
                   <div>
                     <div className="eyebrow">Step 3 · Run directly from this page</div>
                     <h3 className="mt-1 font-display text-xl font-semibold">Automated test execution</h3>
-                    <p className="mt-1 text-sm leading-6 text-muted">Enter or paste test steps. Gemini converts them into browser actions and Selenium runs them in the selected environment. No script download or terminal command is required.</p>
+                    <p className="mt-1 text-sm leading-6 text-muted">Select saved test cases. Gemini converts their steps into browser actions and Selenium runs them in the selected environment. No script download or terminal command is required.</p>
                   </div>
-                  <div className="grid gap-3 sm:grid-cols-2">
-                    <label className="text-xs font-semibold">Execution platform
-                      <select className="input mt-1.5 w-full" value={executionMode} onChange={e => setExecutionMode(e.target.value as 'browserstack' | 'local')}>
-                        <option value="browserstack">BrowserStack Cloud</option><option value="local">Local machine</option>
-                      </select>
-                    </label>
-                    <label className="text-xs font-semibold">Test case title
-                      <input className="input mt-1.5 w-full" value={testCaseTitle} onChange={e => setTestCaseTitle(e.target.value)} placeholder="e.g. Verify user login"/>
-                    </label>
-                  </div>
-                  <label className="block text-xs font-semibold">Test steps
-                    <textarea className="input mt-1.5 min-h-36 w-full resize-y" value={testSteps} onChange={e => setTestSteps(e.target.value)} placeholder={"1. Open the login page.\n2. Enter valid credentials.\n3. Click Login.\n4. Verify the dashboard is displayed."}/>
+                  <label className="block max-w-sm text-xs font-semibold">Execution platform
+                    <select className="input mt-1.5 w-full" value={executionMode} onChange={e => setExecutionMode(e.target.value as 'browserstack' | 'local')}>
+                      <option value="browserstack">BrowserStack Cloud</option><option value="local">Local machine</option>
+                    </select>
                   </label>
+
+                  <div className="space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <p className="text-xs font-semibold">Saved test cases · {selectedIds.length} selected</p>
+                      <div className="flex gap-2">
+                        <button type="button" className="btn-secondary" onClick={() => setSelectedIds([])} disabled={executing || !selectedIds.length}>Clear</button>
+                        <button type="button" className="btn-secondary inline-flex items-center gap-2" onClick={() => void loadCases()} disabled={executing || casesLoading}>
+                          {casesLoading ? <Loader2 size={15} className="animate-spin"/> : <RefreshCw size={15}/>} Refresh
+                        </button>
+                      </div>
+                    </div>
+                    {casesError && <p className="text-sm text-danger">{casesError}</p>}
+                    {!casesLoading && !casesError && !groups.length && <p className="rounded-xl border border-dashed border-line p-4 text-sm text-muted">No saved test cases with steps yet. Generate them in the Test Cases workspace first.</p>}
+                    <div className="max-h-96 space-y-2 overflow-y-auto">{groups.map(([name, items]) => {
+                      const ids = items.map(item => item.test_case_id!)
+                      const count = ids.filter(id => selectedIds.includes(id)).length
+                      const open = openGroups.includes(name)
+                      return <div key={name} className="rounded-xl border border-line bg-surface">
+                        <div className="flex items-center gap-3 p-3">
+                          <input aria-label={`Select all test cases for ${name}`} type="checkbox" disabled={executing} checked={count === ids.length}
+                            ref={box => { if (box) box.indeterminate = count > 0 && count < ids.length }}
+                            onChange={e => { const checked = e.target.checked; setSelectedIds(old => { const rest = old.filter(x => !ids.includes(x)); return checked ? [...rest, ...ids] : rest }) }}/>
+                          <button type="button" className="flex min-w-0 flex-1 items-center justify-between gap-3 text-left" onClick={() => setOpenGroups(old => open ? old.filter(x => x !== name) : [...old, name])} aria-expanded={open}>
+                            <span><span className="block text-sm font-semibold">{name}</span><span className="block text-xs text-muted">{items.length} test case(s) · {count} selected</span></span>
+                            <span className="text-muted">{open ? '−' : '+'}</span>
+                          </button>
+                        </div>
+                        {open && <div className="divide-y divide-line border-t border-line">{items.map(item => {
+                          const id = item.test_case_id!
+                          return <div key={id} className="p-3">
+                            <div className="flex items-start gap-3">
+                              <input aria-label={`Select ${id}`} className="mt-1" type="checkbox" disabled={executing} checked={selectedIds.includes(id)}
+                                onChange={e => { const checked = e.target.checked; setSelectedIds(old => checked ? [...old, id] : old.filter(x => x !== id)) }}/>
+                              <button type="button" className="min-w-0 flex-1 text-left" onClick={() => setPreviewId(previewId === id ? null : id)} aria-expanded={previewId === id}>
+                                <span className="block text-xs font-semibold text-brand">{id} · {item.priority || 'Medium'} priority{item.review_status ? ` · ${item.review_status}` : ''}</span>
+                                <span className="block text-sm">{item.title || 'Untitled test case'}</span>
+                                <span className="block text-xs text-muted">{previewId === id ? 'Hide steps −' : 'View steps +'}</span>
+                              </button>
+                            </div>
+                            {previewId === id && <pre className="mt-2 whitespace-pre-wrap rounded-lg border border-line bg-raised/50 p-3 font-sans text-xs leading-5 text-muted">{stepsText(item)}</pre>}
+                          </div>
+                        })}</div>}
+                      </div>
+                    })}</div>
+                  </div>
+
                   <div className="flex flex-wrap items-center justify-between gap-3">
-                    <p className="text-xs text-muted">AI interprets the steps and creates supported browser actions.</p>
-                    <button type="button" className="btn-primary inline-flex items-center justify-center gap-2" disabled={executing || !applicationUrl.trim() || !testCaseTitle.trim() || !testSteps.trim() || (executionMode === 'browserstack' && !connected)} onClick={() => void runAutomatedTest()}>
+                    <p className="text-xs text-muted">Selected test cases run one at a time.</p>
+                    <button type="button" className="btn-primary inline-flex items-center justify-center gap-2" disabled={executing || !applicationUrl.trim() || !selectedIds.length || (executionMode === 'browserstack' && !connected)} onClick={() => void runAutomatedTest()}>
                       {executing ? <Loader2 size={16} className="animate-spin"/> : <Activity size={16}/>}
-                      {executing ? 'Executing test…' : 'Start Automated Execution'}
+                      {executing ? 'Executing tests…' : 'Start Automated Execution'}
                     </button>
                   </div>
                   {executionMode === 'local' && <p className="rounded-lg border border-line bg-surface p-3 text-xs text-muted">Local execution opens a browser on the computer running the Scenario backend.</p>}
-                  {executionResult && <div className="rounded-xl border border-line bg-surface p-4 space-y-3">
-                    <div className="flex items-center justify-between gap-2"><p className="font-semibold">Execution result</p><strong className={executionResult.status === 'passed' ? 'text-emerald-700' : 'text-danger'}>{String(executionResult.status || 'completed').toUpperCase()}</strong></div>
-                    <p className="text-sm text-muted">{executionResult.message}</p>
-                    {executionResult.session_url && <a className="text-sm font-semibold text-brand hover:underline" href={executionResult.session_url} target="_blank" rel="noreferrer">Open BrowserStack session <ExternalLink size={12} className="inline"/></a>}
-                    {Array.isArray(executionResult.steps) && <ol className="space-y-2">{executionResult.steps.map((item: any, index: number) => <li key={index} className="rounded-lg border border-line p-3 text-xs"><strong>Step {index + 1}: {item.action}</strong><span className="ml-2">{item.status}</span>{item.details && <p className="mt-1 text-muted">{item.details}</p>}</li>)}</ol>}
+                  {results.length > 0 && !executing && <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-xs font-semibold">Export results:</span>
+                    <button type="button" className="btn-secondary" onClick={() => void exportResults('xlsx')}>Excel</button>
+                    <button type="button" className="btn-secondary" onClick={() => void exportResults('csv')}>CSV</button>
+                    <button type="button" className="btn-secondary" onClick={() => void exportResults('pdf')}>PDF</button>
                   </div>}
+                  {results.map(result => <div key={result.id} className="rounded-xl border border-line bg-surface p-4 space-y-3">
+                    <div className="flex items-center justify-between gap-2"><p className="font-semibold">{result.title}</p><strong className={result.status === 'passed' ? 'text-emerald-700' : 'text-danger'}>{String(result.status || 'completed').toUpperCase()}</strong></div>
+                    <p className="text-sm text-muted">{result.message}</p>
+                    {result.session_url && <a className="text-sm font-semibold text-brand hover:underline" href={result.session_url} target="_blank" rel="noreferrer">Open BrowserStack session <ExternalLink size={12} className="inline"/></a>}
+                    {Array.isArray(result.steps) && <ol className="space-y-2">{result.steps.map((item, index) => <li key={index} className="rounded-lg border border-line p-3 text-xs"><strong>Step {index + 1}: {item.action}</strong><span className="ml-2">{item.status}</span>{item.details && <p className="mt-1 text-muted">{item.details}</p>}</li>)}</ol>}
+                  </div>)}
                 </div>
               </div>
             )}

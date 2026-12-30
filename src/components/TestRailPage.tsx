@@ -3,7 +3,7 @@ import { useCallback, useEffect, useState } from 'react'
 import { CheckCircle2, ExternalLink, RefreshCw, Send, ShieldCheck } from 'lucide-react'
 
 type TestCase = {
-  test_case_id?: string; title?: string; priority?: string; execution_steps?: unknown[];
+  test_case_id?: string; requirement_name?: string; title?: string; priority?: string; execution_steps?: unknown[];
   preconditions?: unknown; expected_result?: string; requirement_id?: string;
   user_story_id?: string; scenario_id?: string; acceptance_criteria_id?: string | string[];
   test_case_type?: string; severity?: string; test_level?: string; test_environment?: string;
@@ -37,6 +37,11 @@ export default function TestRailPage() {
   const [createdCases, setCreatedCases] = useState<{ id: number; title: string }[]>([])
   const [expandedCaseId, setExpandedCaseId] = useState<string | null>(null)
 
+  const [openGroups, setOpenGroups] = useState<string[]>([])
+  const [newProjectName, setNewProjectName] = useState('')
+  const [newSectionName, setNewSectionName] = useState('')
+  const [creatingProject, setCreatingProject] = useState(false)
+
   const displayValue = (value: unknown) => {
     if (value === null || value === undefined || value === '') return 'Not available'
     if (Array.isArray(value)) return value.map(item => typeof item === 'object' ? JSON.stringify(item) : String(item)).join(', ')
@@ -61,7 +66,9 @@ export default function TestRailPage() {
     if (!response.ok) throw new Error(data.detail || 'Could not load generated test cases.')
     const rows: TestCase[] = Array.isArray(data) ? data : data.test_cases ?? []
     setCases(rows)
-    setSelectedIds(rows.map((item, index) => item.test_case_id || `row-${index}`))
+    // Nothing is selected automatically; a refresh keeps what you already ticked.
+    const ids = new Set(rows.map((item, index) => item.test_case_id || `row-${index}`))
+    setSelectedIds(old => old.filter(id => ids.has(id)))
   }, [])
 
   const loadRemoteCases = async (pid: string, secId: string, suite: string) => {
@@ -141,6 +148,22 @@ export default function TestRailPage() {
     finally { setLoading(false) }
   }
 
+  const createProject = async () => {
+    const name = newProjectName.trim()
+    if (!name) { setMessage('Enter a name for the new project.'); return }
+    setCreatingProject(true); setMessage(''); setResult(''); setCreatedCases([])
+    try {
+      const response = await fetch(`${API}/testrail/projects`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name, section_name: newSectionName.trim() || 'Test Cases' }) })
+      const data = await response.json().catch(() => ({}))
+      if (!response.ok) throw new Error(typeof data.detail === 'string' ? data.detail : 'Could not create the project.')
+      setProjects(old => [...old, { id: data.id, name: data.name }])
+      setNewProjectName(''); setNewSectionName('')
+      await changeProject(String(data.id))
+      setMessage(data.section_error ? `Project "${data.name}" was created, but its section was not: ${data.section_error}` : `Project "${data.name}" created and selected.`)
+    } catch (error) { setMessage(error instanceof Error ? error.message : 'Could not create the project.') }
+    finally { setCreatingProject(false) }
+  }
+
   const changeSuite = async (value: string) => {
     setSuiteId(value); setLoading(true)
     try { await loadSections(projectId, value) }
@@ -163,6 +186,14 @@ export default function TestRailPage() {
     finally { setSending(false) }
   }
 
+  // Saved test cases grouped under their requirement name.
+  const groups = new Map<string, { item: TestCase; index: number; id: string }[]>()
+  cases.forEach((item, index) => {
+    const name = item.requirement_name || 'Older test cases (no requirement name)'
+    if (!groups.has(name)) groups.set(name, [])
+    groups.get(name)!.push({ item, index, id: item.test_case_id || `row-${index}` })
+  })
+
   return <div className="space-y-6">
     <section className="card p-6 sm:p-8">
       <div className="flex flex-wrap items-start justify-between gap-4">
@@ -180,6 +211,14 @@ export default function TestRailPage() {
         <label className="form-group"><span className="text-sm font-semibold text-ink">Project</span><select className="mt-2 w-full rounded-lg border border-line bg-surface p-3 text-sm" value={projectId} onChange={e => changeProject(e.target.value)}>{projects.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}</select></label>
         <label className="form-group"><span className="text-sm font-semibold text-ink">Test Suite</span><select className="mt-2 w-full rounded-lg border border-line bg-surface p-3 text-sm" value={suiteId} onChange={e => changeSuite(e.target.value)}><option value="">No suite selected</option>{suites.map(s => <option key={s.id} value={s.id}>{s.name}</option>)}</select></label>
         <label className="form-group"><span className="text-sm font-semibold text-ink">Section</span><select className="mt-2 w-full rounded-lg border border-line bg-surface p-3 text-sm" value={sectionId} onChange={e => { setSectionId(e.target.value); loadRemoteCases(projectId, e.target.value, suiteId) }}>{sections.map(s => <option key={s.id} value={s.id}>{s.name}</option>)}</select></label>
+      </div>}
+      {configured && <div className="mt-6 border-t border-line pt-6">
+        <h2 className="font-display text-lg font-semibold text-ink">Create a new project</h2>
+        <div className="mt-3 grid gap-3 md:grid-cols-[1fr_1fr_auto]">
+          <input aria-label="New project name" className="w-full rounded-lg border border-line bg-surface p-3 text-sm" placeholder="Project name, e.g. Food Delivery App" maxLength={250} value={newProjectName} onChange={e => setNewProjectName(e.target.value)}/>
+          <input aria-label="First section name" className="w-full rounded-lg border border-line bg-surface p-3 text-sm" placeholder="Section name, e.g. Login Page (optional)" maxLength={250} value={newSectionName} onChange={e => setNewSectionName(e.target.value)}/>
+          <button type="button" className="btn-primary" onClick={createProject} disabled={creatingProject || loading || !newProjectName.trim()}>{creatingProject ? 'Creating…' : 'Create project'}</button>
+        </div>
       </div>}
       {configured && sectionId && <div className="mt-6 border-t border-line pt-6">
         <div className="flex flex-wrap items-center justify-between gap-3">
@@ -212,7 +251,21 @@ export default function TestRailPage() {
       <div className="flex flex-wrap items-center justify-between gap-3"><div><div className="eyebrow">SAVED OUTPUT</div><h2 className="mt-1 font-display text-xl font-semibold text-ink">Generated test cases</h2><p className="mt-1 text-sm text-muted">Select the saved cases you want to publish to TestRail.</p></div><button className="btn-ghost" onClick={() => loadHistory().catch((e: unknown) => setMessage(e instanceof Error ? e.message : 'Could not refresh test cases.'))}><RefreshCw size={15}/>Refresh list</button></div>
       {!cases.length ? <p className="mt-6 rounded-xl bg-raised p-5 text-sm text-muted">No saved test cases yet. Generate test cases in the Test Cases workspace first.</p> : <>
         <div className="mt-5 flex flex-wrap items-center justify-between gap-3"><span className="text-sm text-muted">{selectedIds.length} of {cases.length} selected</span><div className="flex gap-2"><button className="btn-ghost" onClick={() => setSelectedIds(cases.map((c,i) => c.test_case_id || `row-${i}`))}>Select all</button><button className="btn-ghost" onClick={() => setSelectedIds([])}>Clear selection</button></div></div>
-        <div className="mt-4 divide-y divide-line rounded-xl border border-line">{cases.map((item,index) => { const id = item.test_case_id || `row-${index}`; const expanded = expandedCaseId === id; return <div key={id} className="p-4 hover:bg-raised">
+        <div className="mt-4 space-y-3">{Array.from(groups, ([name, rows]) => {
+          const ids = rows.map(row => row.id)
+          const count = ids.filter(id => selectedIds.includes(id)).length
+          const open = openGroups.includes(name)
+          return <div key={name} className="rounded-xl border border-line">
+          <div className="flex items-center gap-3 bg-raised p-4">
+            <input aria-label={`Select all test cases for ${name}`} type="checkbox" checked={count === ids.length}
+              ref={box => { if (box) box.indeterminate = count > 0 && count < ids.length }}
+              onChange={e => { const checked = e.target.checked; setSelectedIds(old => { const rest = old.filter(x => !ids.includes(x)); return checked ? [...rest, ...ids] : rest }) }}/>
+            <button type="button" className="flex min-w-0 flex-1 items-center justify-between gap-3 text-left" onClick={() => setOpenGroups(old => open ? old.filter(x => x !== name) : [...old, name])} aria-expanded={open}>
+              <span><span className="block text-sm font-semibold text-ink">{name}</span><span className="mt-1 block text-xs text-muted">{rows.length} test case(s) · {count} selected</span></span>
+              <span className="text-sm text-muted">{open ? '−' : '+'}</span>
+            </button>
+          </div>
+          {open && <div className="divide-y divide-line border-t border-line">{rows.map(({ item, index, id }) => { const expanded = expandedCaseId === id; return <div key={id} className="p-4 hover:bg-raised">
           <div className="flex items-start gap-3"><input aria-label={`Select ${item.test_case_id || item.title || 'test case'}`} className="mt-1" type="checkbox" checked={selectedIds.includes(id)} onChange={e => setSelectedIds(old => e.target.checked ? [...old,id] : old.filter(x => x !== id))}/>
             <button type="button" className="min-w-0 flex-1 text-left" onClick={() => setExpandedCaseId(expanded ? null : id)} aria-expanded={expanded}>
               <span className="block text-xs font-semibold text-brand">{item.test_case_id || `Test case ${index+1}`} · {item.priority || 'Medium'} priority</span>
@@ -236,7 +289,9 @@ export default function TestRailPage() {
             </dl></div>
             <div><h3 className="mb-2 text-sm font-semibold text-ink">Execution steps</h3>{renderCaseSteps(item.execution_steps)}</div>
           </div>}
-        </div>})}</div>
+        </div>})}</div>}
+          </div>
+        })}</div>
         <button className="btn-primary mt-5" onClick={sendCases} disabled={!configured || sending || !selectedIds.length || !sectionId}><Send size={16}/>{sending ? 'Publishing…' : `Send ${selectedIds.length} selected case(s) to TestRail`}</button>
       </>}
     </section>
